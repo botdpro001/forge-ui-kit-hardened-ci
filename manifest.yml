@@ -1,0 +1,14 @@
+app:
+  id: 'ari:cloud:ecosystem::app/33333333-3333-4333-8333-333333333333'
+  runtime:
+    name: nodejs22.x
+  name: hardened-victim-app
+modules:
+  jira:globalPage:
+    - key: main-page
+      resource: main
+      render: native
+      title: Hardened Victim App
+resources:
+  - key: main
+    path: src/index.jsx
