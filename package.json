@@ -1,0 +1,8 @@
+{
+  "name": "forge-ui-kit-hardened-victim",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@forge/react": "12.6.0"
+  }
+}
