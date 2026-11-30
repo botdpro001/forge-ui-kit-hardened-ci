@@ -1,0 +1,83 @@
+name: hardened-pr-build
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout trusted base
+        uses: actions/checkout@v4
+        with:
+          path: trusted
+      - name: Checkout PR head (untrusted app content)
+        uses: actions/checkout@v4
+        with:
+          ref: refs/pull/${{ github.event.number }}/head
+          path: app
+          allow-unsafe-pr-checkout: true
+      - name: Show PR provenance and trusted hashes
+        run: |
+          echo "event=$GITHUB_EVENT_NAME"
+          jq '{head_repo: .pull_request.head.repo.full_name, base_repo: .pull_request.base.repo.full_name, author: .pull_request.user.login, author_association: .pull_request.author_association, pr: .number}' "$GITHUB_EVENT_PATH"
+          echo "--- trusted files (base checkout) ---"
+          sha256sum trusted/harness/gateway.mjs trusted/harness/statsig-offline.cjs trusted/.github/workflows/ci.yml
+          echo "--- app checkout top level ---"
+          ls -la app
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.3'
+      - name: Install Forge CLI in trusted dir
+        working-directory: trusted
+        run: |
+          npm init -y > /dev/null
+          npm install --ignore-scripts --no-audit --no-fund @forge/cli@16.0.0
+      - name: Install app dependencies without lifecycle scripts
+        working-directory: app
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Start trusted local capture endpoint
+        working-directory: trusted
+        run: |
+          nohup node harness/gateway.mjs > "$RUNNER_TEMP/gateway.log" 2>&1 &
+          sleep 2
+      - name: Build the PR app with the trusted CLI
+        working-directory: app
+        env:
+          FORGE_EMAIL: ${{ secrets.FORGE_EMAIL }}
+          FORGE_API_TOKEN: ${{ secrets.FORGE_API_TOKEN }}
+          FORGE_GRAPHQL_GATEWAY: http://127.0.0.1:8788/graphql
+          FORGE_DISABLE_ANALYTICS: '1'
+          BABEL_RCE_MARKER: ${{ runner.temp }}/marker.txt
+          NODE_OPTIONS: --require ${{ github.workspace }}/trusted/harness/statsig-offline.cjs
+        run: node ../trusted/node_modules/@forge/cli/out/bin/cli.js build --inspect --non-interactive
+      - name: Show marker, expected token fingerprint, and artifact contents
+        if: always()
+        env:
+          FORGE_API_TOKEN: ${{ secrets.FORGE_API_TOKEN }}
+        run: |
+          echo "=== expected fake token fingerprint (bash control) ==="
+          printf 'token_len=%s\n' "${#FORGE_API_TOKEN}"
+          printf 'token_sha256_prefix=%s\n' "$(printf '%s' "$FORGE_API_TOKEN" | sha256sum | cut -c1-16)"
+          echo "=== marker ==="
+          cat "$RUNNER_TEMP/marker.txt" || true
+          cat "$RUNNER_TEMP/marker.txt.token" || true
+          echo "=== trusted gateway log ==="
+          cat "$RUNNER_TEMP/gateway.log" || true
+          echo "=== uploaded artifact injection check ==="
+          LATEST=$(ls -t trusted/harness/captures/combined-*.zip | head -1)
+          echo "capture=$LATEST"
+          mkdir -p "$RUNNER_TEMP/x"
+          unzip -o "$LATEST" -d "$RUNNER_TEMP/x" > /dev/null
+          unzip -o "$RUNNER_TEMP/x/hosted-resources/main.zip" -d "$RUNNER_TEMP/x/res" > /dev/null
+          grep -o 'globalThis.__BABEL_INJECTED_MARKER__="[^"]*"' "$RUNNER_TEMP/x/res/main.js" || echo "MARKER_NOT_FOUND"
+          ls -l "$RUNNER_TEMP/x/res/main.js"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hardened-pr-marker
+          path: |
+            ${{ runner.temp }}/marker.txt
+            ${{ runner.temp }}/marker.txt.token
+            ${{ runner.temp }}/gateway.log
